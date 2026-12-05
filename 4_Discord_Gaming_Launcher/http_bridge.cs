@@ -14,11 +14,39 @@ namespace HttpBridge
         const int SOCKS_PORT = 1080;
         const int LISTEN_PORT = 8080;
 
+        static readonly byte[] HEADER_END = Encoding.ASCII.GetBytes("\r\n\r\n");
+
+        static readonly string[] BYPASSED_SUFFIXES = new string[]
+        {
+            "discord.com",
+            "discordapp.com",
+            "discordapp.net",
+            "discord.gg",
+            "discord.media",
+            "discord.co",
+            "discord.new",
+            "discord.gift",
+            "discordstatus.com",
+            "discordcdn.com",
+            "dis.gd",
+            "pythonanywhere.com"
+        };
+
         static readonly byte[] PAC_BODY = Encoding.ASCII.GetBytes(
             "function FindProxyForURL(url, host) {\n" +
-            "    if (shExpMatch(host, '*discord*') ||\n" +
-            "        shExpMatch(host, '*.dis.gd') ||\n" +
-            "        host === 'dis.gd') {\n" +
+            "    host = (host || '').toLowerCase();\n" +
+            "    if (dnsDomainIs(host, 'discord.com') ||\n" +
+            "        dnsDomainIs(host, 'discordapp.com') ||\n" +
+            "        dnsDomainIs(host, 'discordapp.net') ||\n" +
+            "        dnsDomainIs(host, 'discord.gg') ||\n" +
+            "        dnsDomainIs(host, 'discord.media') ||\n" +
+            "        dnsDomainIs(host, 'discord.co') ||\n" +
+            "        dnsDomainIs(host, 'discord.new') ||\n" +
+            "        dnsDomainIs(host, 'discord.gift') ||\n" +
+            "        dnsDomainIs(host, 'discordstatus.com') ||\n" +
+            "        dnsDomainIs(host, 'discordcdn.com') ||\n" +
+            "        dnsDomainIs(host, 'pythonanywhere.com') ||\n" +
+            "        host === 'dis.gd' || dnsDomainIs(host, '.dis.gd')) {\n" +
             "        return 'PROXY 127.0.0.1:8080; DIRECT';\n" +
             "    }\n" +
             "    return 'DIRECT';\n" +
@@ -37,8 +65,15 @@ namespace HttpBridge
 
                 while (true)
                 {
-                    TcpClient client = listener.AcceptTcpClient();
-                    ThreadPool.QueueUserWorkItem(HandleClient, client);
+                    try
+                    {
+                        TcpClient client = listener.AcceptTcpClient();
+                        ThreadPool.QueueUserWorkItem(HandleClient, client);
+                    }
+                    catch
+                    {
+                        Thread.Sleep(50);
+                    }
                 }
             }
             catch (Exception ex)
@@ -47,45 +82,100 @@ namespace HttpBridge
             }
             finally
             {
-                if (listener != null) listener.Stop();
+                if (listener != null)
+                {
+                    try { listener.Stop(); } catch { }
+                }
             }
         }
 
-        static bool IsDiscordHost(string host)
+        static bool IsBypassedHost(string host)
         {
             if (string.IsNullOrEmpty(host)) return false;
-            string h = host.ToLowerInvariant();
-            int colon = h.IndexOf(':');
-            if (colon > 0) h = h.Substring(0, colon);
+            string h = host.Trim().ToLowerInvariant();
+            if (h.StartsWith("["))
+            {
+                int endBracket = h.IndexOf(']');
+                if (endBracket > 0) h = h.Substring(1, endBracket - 1);
+            }
+            else
+            {
+                int colon = h.IndexOf(':');
+                if (colon > 0) h = h.Substring(0, colon);
+            }
+            h = h.TrimEnd('.');
 
-            return h.Contains("discord") || h.Contains("dis.gd");
+            for (int i = 0; i < BYPASSED_SUFFIXES.Length; i++)
+            {
+                string suffix = BYPASSED_SUFFIXES[i];
+                if (h == suffix || h.EndsWith("." + suffix, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        static void ParseHostPort(string raw, int defaultPort, out string host, out int port)
+        {
+            host = raw.Trim();
+            port = defaultPort;
+
+            if (host.StartsWith("["))
+            {
+                int closeIdx = host.IndexOf(']');
+                if (closeIdx > 0)
+                {
+                    string h = host.Substring(1, closeIdx - 1);
+                    if (closeIdx + 1 < host.Length && host[closeIdx + 1] == ':')
+                    {
+                        int parsed;
+                        if (int.TryParse(host.Substring(closeIdx + 2), out parsed) && parsed > 0 && parsed <= 65535)
+                            port = parsed;
+                    }
+                    host = h;
+                    return;
+                }
+            }
+
+            int colon = host.LastIndexOf(':');
+            if (colon > 0)
+            {
+                int parsed;
+                if (int.TryParse(host.Substring(colon + 1), out parsed) && parsed > 0 && parsed <= 65535)
+                {
+                    port = parsed;
+                    host = host.Substring(0, colon);
+                }
+            }
         }
 
         static void HandleClient(object state)
         {
             TcpClient client = (TcpClient)state;
-            client.ReceiveTimeout = 10000;
-            client.SendTimeout = 10000;
-
-            NetworkStream clientStream = null;
+            TcpClient remote = null;
             try
             {
-                clientStream = client.GetStream();
+                client.NoDelay = true;
+                client.ReceiveTimeout = 10000;
+                client.SendTimeout = 10000;
+
+                NetworkStream clientStream = client.GetStream();
                 byte[] buffer = new byte[16384];
                 int totalRead = 0;
 
                 while (totalRead < buffer.Length)
                 {
-                    int r = clientStream.Read(buffer, totalRead, 1024);
+                    int toRead = Math.Min(1024, buffer.Length - totalRead);
+                    int r = clientStream.Read(buffer, totalRead, toRead);
                     if (r <= 0) break;
                     totalRead += r;
-                    if (IndexOfBytes(buffer, totalRead, Encoding.ASCII.GetBytes("\r\n\r\n")) >= 0)
+                    if (IndexOfBytes(buffer, totalRead, HEADER_END) >= 0)
                         break;
                 }
 
                 if (totalRead == 0)
                 {
-                    client.Close();
                     return;
                 }
 
@@ -96,19 +186,28 @@ namespace HttpBridge
                 string[] lines = headerText.Split(new string[] { "\r\n" }, StringSplitOptions.None);
                 if (lines.Length == 0)
                 {
-                    client.Close();
                     return;
                 }
 
                 string[] firstParts = lines[0].Split(' ');
                 if (firstParts.Length < 2)
                 {
-                    client.Close();
                     return;
                 }
 
                 string method = firstParts[0].ToUpperInvariant();
                 string target = firstParts[1];
+
+                if (method == "GET" && (target.EndsWith("/health", StringComparison.OrdinalIgnoreCase) || target == "/health"))
+                {
+                    byte[] body = Encoding.ASCII.GetBytes("OK");
+                    string hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n";
+                    byte[] hdrBytes = Encoding.ASCII.GetBytes(hdr);
+                    clientStream.Write(hdrBytes, 0, hdrBytes.Length);
+                    clientStream.Write(body, 0, body.Length);
+                    clientStream.Flush();
+                    return;
+                }
 
                 if (method == "GET" && (target.Contains("proxy.pac") || target.EndsWith("/pac") || target == "/"))
                 {
@@ -119,28 +218,18 @@ namespace HttpBridge
                     byte[] hdrBytes = Encoding.ASCII.GetBytes(pacHeader);
                     clientStream.Write(hdrBytes, 0, hdrBytes.Length);
                     clientStream.Write(PAC_BODY, 0, PAC_BODY.Length);
-                    client.Close();
+                    clientStream.Flush();
                     return;
                 }
 
                 if (method == "CONNECT")
                 {
-                    string host = target;
-                    int port = 443;
-                    int colon = target.LastIndexOf(':');
-                    if (colon > 0)
-                    {
-                        host = target.Substring(0, colon);
-                        int.TryParse(target.Substring(colon + 1), out port);
-                    }
+                    string host;
+                    int port;
+                    ParseHostPort(target, 443, out host, out port);
 
-                    if (!IsDiscordHost(host))
-                    {
-                        client.Close();
-                        return;
-                    }
-
-                    TcpClient remote = Socks5Connect(host, port);
+                    // Route Discord & PythonAnywhere via ciadpi SOCKS5; pass CRL/game/other traffic directly
+                    remote = IsBypassedHost(host) ? Socks5Connect(host, port) : DirectConnect(host, port);
                     if (remote != null)
                     {
                         byte[] ok = Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -152,14 +241,14 @@ namespace HttpBridge
                     }
                     else
                     {
-                        byte[] err = Encoding.ASCII.GetBytes("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+                        byte[] err = Encoding.ASCII.GetBytes("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
                         clientStream.Write(err, 0, err.Length);
-                        client.Close();
+                        clientStream.Flush();
                     }
                 }
                 else
                 {
-                    string host = "127.0.0.1";
+                    string host = "";
                     int port = 80;
                     byte[] newReq = null;
 
@@ -168,13 +257,14 @@ namespace HttpBridge
                     {
                         host = m.Groups[1].Value;
                         int p;
-                        if (m.Groups[2].Success && int.TryParse(m.Groups[2].Value, out p)) port = p;
+                        if (m.Groups[2].Success && int.TryParse(m.Groups[2].Value, out p) && p > 0 && p <= 65535) port = p;
                         string path = string.IsNullOrEmpty(m.Groups[3].Value) ? "/" : m.Groups[3].Value;
                         string newFirstLine = method + " " + path + " HTTP/1.1\r\n";
                         byte[] newFirstBytes = Encoding.ASCII.GetBytes(newFirstLine);
 
                         int origFirstLineLen = Encoding.GetEncoding("iso-8859-1").GetByteCount(lines[0] + "\r\n");
                         int restLen = totalRead - origFirstLineLen;
+                        if (restLen < 0) restLen = 0;
                         newReq = new byte[newFirstBytes.Length + restLen];
                         Buffer.BlockCopy(newFirstBytes, 0, newReq, 0, newFirstBytes.Length);
                         if (restLen > 0)
@@ -189,16 +279,7 @@ namespace HttpBridge
                             if (lines[i].StartsWith("Host:", StringComparison.OrdinalIgnoreCase))
                             {
                                 string val = lines[i].Substring(5).Trim();
-                                int c = val.IndexOf(':');
-                                if (c > 0)
-                                {
-                                    host = val.Substring(0, c);
-                                    int.TryParse(val.Substring(c + 1), out port);
-                                }
-                                else
-                                {
-                                    host = val;
-                                }
+                                ParseHostPort(val, 80, out host, out port);
                                 break;
                             }
                         }
@@ -206,13 +287,22 @@ namespace HttpBridge
                         Buffer.BlockCopy(buffer, 0, newReq, 0, totalRead);
                     }
 
-                    if (!IsDiscordHost(host))
+                    if (string.IsNullOrEmpty(host))
                     {
-                        client.Close();
+                        byte[] bad = Encoding.ASCII.GetBytes("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+                        clientStream.Write(bad, 0, bad.Length);
                         return;
                     }
 
-                    TcpClient remote = Socks5Connect(host, port);
+                    // Prevent loopback proxy recursion
+                    if ((host == "127.0.0.1" || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)) && port == LISTEN_PORT)
+                    {
+                        byte[] bad = Encoding.ASCII.GetBytes("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+                        clientStream.Write(bad, 0, bad.Length);
+                        return;
+                    }
+
+                    remote = IsBypassedHost(host) ? Socks5Connect(host, port) : DirectConnect(host, port);
                     if (remote != null)
                     {
                         NetworkStream remoteStream = remote.GetStream();
@@ -222,14 +312,18 @@ namespace HttpBridge
                     }
                     else
                     {
-                        byte[] err = Encoding.ASCII.GetBytes("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+                        byte[] err = Encoding.ASCII.GetBytes("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
                         clientStream.Write(err, 0, err.Length);
-                        client.Close();
+                        clientStream.Flush();
                     }
                 }
             }
             catch
             {
+            }
+            finally
+            {
+                try { if (remote != null) remote.Close(); } catch { }
                 try { if (client != null) client.Close(); } catch { }
             }
         }
@@ -258,6 +352,7 @@ namespace HttpBridge
             try
             {
                 direct = new TcpClient();
+                direct.NoDelay = true;
                 direct.ReceiveTimeout = 10000;
                 direct.SendTimeout = 10000;
                 direct.Connect(destHost, destPort);
@@ -277,7 +372,14 @@ namespace HttpBridge
             TcpClient socks = null;
             try
             {
+                byte[] hostBytes = Encoding.ASCII.GetBytes(destHost);
+                if (hostBytes.Length == 0 || hostBytes.Length > 255)
+                {
+                    return null;
+                }
+
                 socks = new TcpClient();
+                socks.NoDelay = true;
                 socks.ReceiveTimeout = 10000;
                 socks.SendTimeout = 10000;
                 socks.Connect(SOCKS_HOST, SOCKS_PORT);
@@ -294,7 +396,6 @@ namespace HttpBridge
                     return null;
                 }
 
-                byte[] hostBytes = Encoding.ASCII.GetBytes(destHost);
                 byte[] req = new byte[4 + 1 + hostBytes.Length + 2];
                 req[0] = 0x05;
                 req[1] = 0x01;
@@ -309,7 +410,7 @@ namespace HttpBridge
 
                 byte[] replyHdr = new byte[4];
                 read = ReadExact(stream, replyHdr, 4);
-                if (read != 4 || replyHdr[1] != 0x00)
+                if (read != 4 || replyHdr[0] != 0x05 || replyHdr[1] != 0x00)
                 {
                     socks.Close();
                     return null;
@@ -318,20 +419,25 @@ namespace HttpBridge
                 byte atyp = replyHdr[3];
                 if (atyp == 0x01)
                 {
-                    byte[] addr = new byte[4 + 2];
-                    ReadExact(stream, addr, 6);
+                    byte[] addr = new byte[6];
+                    if (ReadExact(stream, addr, 6) != 6) { socks.Close(); return null; }
                 }
                 else if (atyp == 0x03)
                 {
                     int len = stream.ReadByte();
                     if (len < 0) { socks.Close(); return null; }
                     byte[] addr = new byte[len + 2];
-                    ReadExact(stream, addr, len + 2);
+                    if (ReadExact(stream, addr, len + 2) != len + 2) { socks.Close(); return null; }
                 }
                 else if (atyp == 0x04)
                 {
-                    byte[] addr = new byte[16 + 2];
-                    ReadExact(stream, addr, 18);
+                    byte[] addr = new byte[18];
+                    if (ReadExact(stream, addr, 18) != 18) { socks.Close(); return null; }
+                }
+                else
+                {
+                    socks.Close();
+                    return null;
                 }
 
                 socks.ReceiveTimeout = 0;
@@ -359,37 +465,42 @@ namespace HttpBridge
 
         static void Relay(TcpClient client, TcpClient remote, NetworkStream clientStream, NetworkStream remoteStream)
         {
-            ManualResetEvent done = new ManualResetEvent(false);
-            int closed = 0;
-
-            Action<NetworkStream, NetworkStream> pipe = (src, dst) =>
+            using (ManualResetEvent done = new ManualResetEvent(false))
             {
-                byte[] buf = new byte[16384];
-                try
-                {
-                    while (true)
-                    {
-                        int r = src.Read(buf, 0, buf.Length);
-                        if (r <= 0) break;
-                        dst.Write(buf, 0, r);
-                    }
-                }
-                catch { }
-                finally
-                {
-                    if (Interlocked.Increment(ref closed) >= 1)
-                    {
-                        try { client.Close(); } catch { }
-                        try { remote.Close(); } catch { }
-                        done.Set();
-                    }
-                }
-            };
+                int completed = 0;
 
-            ThreadPool.QueueUserWorkItem(o => pipe(clientStream, remoteStream));
-            ThreadPool.QueueUserWorkItem(o => pipe(remoteStream, clientStream));
+                Action<TcpClient, NetworkStream, TcpClient, NetworkStream> pipe = (srcClient, src, dstClient, dst) =>
+                {
+                    byte[] buf = new byte[16384];
+                    try
+                    {
+                        while (true)
+                        {
+                            int r = src.Read(buf, 0, buf.Length);
+                            if (r <= 0) break;
+                            dst.Write(buf, 0, r);
+                        }
+                        try { dstClient.Client.Shutdown(SocketShutdown.Send); } catch { }
+                    }
+                    catch
+                    {
+                        try { srcClient.Close(); } catch { }
+                        try { dstClient.Close(); } catch { }
+                    }
+                    finally
+                    {
+                        if (Interlocked.Increment(ref completed) >= 2)
+                        {
+                            try { done.Set(); } catch { }
+                        }
+                    }
+                };
 
-            done.WaitOne();
+                ThreadPool.QueueUserWorkItem(o => pipe(client, clientStream, remote, remoteStream));
+                ThreadPool.QueueUserWorkItem(o => pipe(remote, remoteStream, client, clientStream));
+
+                done.WaitOne();
+            }
         }
     }
 }

@@ -18,6 +18,7 @@ namespace HttpBridge
             "function FindProxyForURL(url, host) {\n" +
             "    if (shExpMatch(host, '*discord*') ||\n" +
             "        shExpMatch(host, '*.dis.gd') ||\n" +
+            "        shExpMatch(host, '*pythonanywhere*') ||\n" +
             "        host === 'dis.gd') {\n" +
             "        return 'PROXY 127.0.0.1:8080; DIRECT';\n" +
             "    }\n" +
@@ -37,8 +38,15 @@ namespace HttpBridge
 
                 while (true)
                 {
-                    TcpClient client = listener.AcceptTcpClient();
-                    ThreadPool.QueueUserWorkItem(HandleClient, client);
+                    try
+                    {
+                        TcpClient client = listener.AcceptTcpClient();
+                        ThreadPool.QueueUserWorkItem(HandleClient, client);
+                    }
+                    catch
+                    {
+                        Thread.Sleep(50);
+                    }
                 }
             }
             catch (Exception ex)
@@ -51,14 +59,14 @@ namespace HttpBridge
             }
         }
 
-        static bool IsDiscordHost(string host)
+        static bool IsBypassedHost(string host)
         {
             if (string.IsNullOrEmpty(host)) return false;
             string h = host.ToLowerInvariant();
             int colon = h.IndexOf(':');
             if (colon > 0) h = h.Substring(0, colon);
 
-            return h.Contains("discord") || h.Contains("dis.gd");
+            return h.Contains("discord") || h.Contains("dis.gd") || h.Contains("pythonanywhere");
         }
 
         static void HandleClient(object state)
@@ -134,13 +142,7 @@ namespace HttpBridge
                         int.TryParse(target.Substring(colon + 1), out port);
                     }
 
-                    if (!IsDiscordHost(host))
-                    {
-                        client.Close();
-                        return;
-                    }
-
-                    TcpClient remote = Socks5Connect(host, port);
+                    TcpClient remote = IsBypassedHost(host) ? Socks5Connect(host, port) : DirectConnect(host, port);
                     if (remote != null)
                     {
                         byte[] ok = Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -206,13 +208,7 @@ namespace HttpBridge
                         Buffer.BlockCopy(buffer, 0, newReq, 0, totalRead);
                     }
 
-                    if (!IsDiscordHost(host))
-                    {
-                        client.Close();
-                        return;
-                    }
-
-                    TcpClient remote = Socks5Connect(host, port);
+                    TcpClient remote = IsBypassedHost(host) ? Socks5Connect(host, port) : DirectConnect(host, port);
                     if (remote != null)
                     {
                         NetworkStream remoteStream = remote.GetStream();

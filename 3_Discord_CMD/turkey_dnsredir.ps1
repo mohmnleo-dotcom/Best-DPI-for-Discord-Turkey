@@ -88,16 +88,7 @@ function Start-ProxyEngines {
     Stop-AllProxies
     Start-Sleep -Milliseconds 400
     
-    # 1. تشغيل محرك ByeDPI الآمن في طبقة المستخدم (بدون أي كيرنل)
-    $ciadpiExe = Join-Path $Root "ciadpi.exe"
-    if (Test-Path $ciadpiExe) {
-        $ciadpiArgs = "-i 127.0.0.1 -p 1080 --split 1 --disorder 3+s --mod-http=h,d --auto=torst --tlsrec 1+s"
-        $script:ciadpiProc = Start-Process -FilePath $ciadpiExe -ArgumentList $ciadpiArgs -WindowStyle Hidden -PassThru
-    }
-    
-    Start-Sleep -Milliseconds 400
-    
-    # 2. تشغيل جسر HTTP الداخلي المخصص للديسكورد
+    # 1. تشغيل جسر HTTP الداخلي أولاً
     $bridgeExe = Join-Path $Root "http_bridge.exe"
     if (Test-Path $bridgeExe) {
         $script:bridgeProc = Start-Process -FilePath $bridgeExe -WindowStyle Hidden -PassThru
@@ -109,7 +100,7 @@ function Start-ProxyEngines {
             $script:bridgeProc = Start-Process -FilePath $py -ArgumentList "`"$bridgeScript`"" -WindowStyle Hidden -PassThru
         }
     }
-    
+
     # الانتظار حتى يصبح المنفذ 8080 جاهزاً
     for ($i = 0; $i -lt 15; $i++) {
         try {
@@ -119,6 +110,27 @@ function Start-ProxyEngines {
             break
         } catch {
             Start-Sleep -Milliseconds 200
+        }
+    }
+
+    # 2. تشغيل محرك ByeDPI الآمن في طبقة المستخدم مع اختيار أول إعداد ينجح على سيرفرات ديسكورد
+    $ciadpiExe = Join-Path $Root "ciadpi.exe"
+    $profiles = @(
+        "-i 127.0.0.1 -p 1080 --split 2",
+        "-i 127.0.0.1 -p 1080 --tlsrec 1+s --split 2",
+        "-i 127.0.0.1 -p 1080 --disoob 1",
+        "-i 127.0.0.1 -p 1080 --split 2 --disorder 1+s"
+    )
+    if (Test-Path $ciadpiExe) {
+        foreach ($prof in $profiles) {
+            Get-Process ciadpi -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 150
+            $script:ciadpiProc = Start-Process -FilePath $ciadpiExe -ArgumentList $prof -WindowStyle Hidden -PassThru
+            Start-Sleep -Milliseconds 500
+            $testCode = & curl.exe -s -o NUL -w "%{http_code}" --ssl-no-revoke -x http://127.0.0.1:8080 --connect-timeout 4 --max-time 6 "https://updates.discord.com/distributions/app/manifests/latest?channel=stable&platform=win&arch=x64"
+            if ($testCode -eq "200" -or $testCode -eq "304") {
+                break
+            }
         }
     }
 }
@@ -146,14 +158,30 @@ function Start-DiscordApp {
     # تفعيل إعدادات التوجيه مؤقتاً لتخطي فحص التحديثات
     Enable-ProxySettings
     
-    $updateExe = Join-Path $env:LOCALAPPDATA "Discord\Update.exe"
+    $appRoot = Join-Path $env:LOCALAPPDATA "Discord"
+    $rootExe = Join-Path $appRoot "Discord.exe"
+    $updateExe = Join-Path $appRoot "Update.exe"
     $discordArgs = '--processStart Discord.exe --process-start-args="--proxy-server=http://127.0.0.1:8080"'
     
-    $discordAppFolder = (Get-ChildItem -Path "$env:LOCALAPPDATA\Discord" -Directory -Filter "app-*" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1).FullName
+    $discordAppFolder = (Get-ChildItem -Path $appRoot -Directory -Filter "app-*" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1).FullName
     $discordExe = if ($discordAppFolder) { Join-Path $discordAppFolder "Discord.exe" } else { $null }
     
+    $updaterLog = Join-Path $env:APPDATA "discord\logs\Discord_updater_rCURRENT.log"
+    $rendererLog = Join-Path $env:APPDATA "discord\logs\renderer_js.log"
+    $updStart = if (Test-Path $updaterLog) { (Get-Item $updaterLog).Length } else { 0 }
+    $renStart = if (Test-Path $rendererLog) { (Get-Item $rendererLog).Length } else { 0 }
+
     $started = $false
-    if (Test-Path $updateExe) {
+    if (Test-Path $rootExe) {
+        try {
+            $shell = New-Object -ComObject Shell.Application
+            $shell.ShellExecute($rootExe, "--proxy-server=http://127.0.0.1:8080", $appRoot, "open", 1)
+            $started = $true
+        } catch {
+            Start-Process -FilePath $rootExe -ArgumentList "--proxy-server=http://127.0.0.1:8080" -WorkingDirectory $appRoot
+            $started = $true
+        }
+    } elseif (Test-Path $updateExe) {
         try {
             $shell = New-Object -ComObject Shell.Application
             $shell.ShellExecute($updateExe, $discordArgs, $discordAppFolder, "open", 1)
@@ -174,20 +202,54 @@ function Start-DiscordApp {
     }
     
     if ($started) {
-        Write-Host "      [..] جاري التحقق من تحديثات ديسكورد وتخطي حظر التحديث..." -ForegroundColor Yellow
-        for ($i = 0; $i -lt 10; $i++) {
-            Start-Sleep -Milliseconds 500
-            $p = Get-Process Discord -ErrorAction SilentlyContinue
-            if ($p -and $p.Count -ge 2) {
-                break
+        Write-Host "      [..] جاري التحقق من تحديثات ديسكورد ومراقبة السجل الفعلي..." -ForegroundColor Yellow
+        $passed = $false
+        $downloading = $false
+        for ($i = 0; $i -lt 90; $i++) {
+            Start-Sleep -Seconds 1
+            if (Test-Path $updaterLog) {
+                $len = (Get-Item $updaterLog).Length
+                if ($len -lt $updStart) { $updStart = 0 }
+                if ($len -gt $updStart) {
+                    $fs = [System.IO.File]::Open($updaterLog, 'Open', 'Read', 'ReadWrite')
+                    $fs.Seek($updStart, 'Begin') | Out-Null
+                    $buf = New-Object byte[] ($len - $updStart)
+                    $r = $fs.Read($buf, 0, $buf.Length)
+                    $fs.Close()
+                    $txt = [System.Text.Encoding]::UTF8.GetString($buf, 0, $r)
+                    if ($txt -match "Downloading |Installing ") { $downloading = $true }
+                    if ($txt -match "Update to latest complete|Already up to date") { $passed = $true }
+                }
             }
+            if (Test-Path $rendererLog) {
+                $rlen = (Get-Item $rendererLog).Length
+                if ($rlen -lt $renStart) { $renStart = 0 }
+                if ($rlen -gt $renStart) {
+                    $fs = [System.IO.File]::Open($rendererLog, 'Open', 'Read', 'ReadWrite')
+                    $fs.Seek($renStart, 'Begin') | Out-Null
+                    $buf = New-Object byte[] ($rlen - $renStart)
+                    $r = $fs.Read($buf, 0, $buf.Length)
+                    $fs.Close()
+                    $rtxt = [System.Text.Encoding]::UTF8.GetString($buf, 0, $r)
+                    if ($rtxt -match '"status":"launching"|FAST CONNECT|READY_SUPPLEMENTAL') {
+                        Start-Sleep -Seconds 2
+                        $passed = $true
+                        break
+                    }
+                }
+            }
+            if ($passed -and -not $downloading -and $i -ge 10) { break }
+            if (-not $downloading -and $i -ge 35) { break }
         }
-        Start-Sleep -Seconds 1
         
         # فك ارتباط النظام فوراً: إطفاء البروكسي كلياً من الويندوز
         Clean-SystemSettings
-        Write-Host "      [✓] تم تخطي التحديث وإطفاء بروكسي النظام بالكامل (ProxyEnable = 0)!" -ForegroundColor Green
-        Write-Host "      [✓] ديسكورد يعمل الآن في مساره المستقل، وكافة ألعابك وبرامجك تتصل مباشرة 100%." -ForegroundColor Green
+        if ($passed) {
+            Write-Host "      [✓] تم تخطي التحديث وإطفاء بروكسي النظام بالكامل (ProxyEnable = 0)!" -ForegroundColor Green
+            Write-Host "      [✓] ديسكورد يعمل الآن في مساره المستقل، وكافة ألعابك وبرامجك تتصل مباشرة 100%." -ForegroundColor Green
+        } else {
+            Write-Host "      [!] انتهت مهلة الانتظار وأُغلق بروكسي النظام للأمان. تأكد من فتح ديسكورد." -ForegroundColor Yellow
+        }
     }
     return $started
 }

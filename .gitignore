@@ -5,8 +5,10 @@
 # Old backups and redundant archives
 _Old_Backup/
 
-# User-specific custom configuration (local game paths)
+# User-specific custom configuration & runtime tuning cache
 4_Discord_Gaming_Launcher/custom_games.json
+4_Discord_Gaming_Launcher/engine_profile.txt
+4_Discord_Gaming_Launcher/Discord_Gaming_Launcher/
 
 # Temporary, cache and log files
 *.log

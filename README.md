@@ -149,18 +149,19 @@ Best-DPI-for-Discord-Turkey/
 ### Technical Architecture
 * **Core Engine:** `ciadpi` (user-mode DPI packet fragmentation engine) running locally on loopback.
 * **HTTP Bridge:** Custom lightweight C# proxy bridge isolating Discord domains (`*.discord.com`, `*.discord.gg`, `*.dis.gd`) while passing all other traffic direct.
-* **Multi-Instance Injection:** Dispatches `--multi-instance` and isolated proxy flags via Discord's `Update.exe` bootstrapper.
+* **Smart Handshake & Auto-Tuning (v1.1):** Automatically verifies and switches between proven `ciadpi` profiles (`--split 2`, `--tlsrec 1+s --split 2`, `--disoob 1`), launches Discord's modern `updater_bootstrap.exe` cleanly, monitors real updater/renderer logs until Discord launches, and exposes a one-click Repair button for stuck instances.
 * **WinINet Dynamic Refresh:** Invokes `InternetSetOption` (options 37 & 39) via P/Invoke to guarantee real-time proxy state propagation across Windows services without requiring system reboots.
 
 ### Compiling from Source
 All source code files are included in the repository:
 * `4_Discord_Gaming_Launcher/DiscordGamingLauncher.cs`
+* `1_Discord_GUI/DiscordSafeGUI.cs`
 * `2_DosiFix_Cleaner/DosiFix.cs`
 * `4_Discord_Gaming_Launcher/http_bridge.cs`
 
 To compile using Microsoft .NET Framework C# compiler (`csc.exe`):
 ```powershell
-& "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /target:winexe /win32icon:discord_purple_black.ico /out:Discord_Gaming_Launcher.exe DiscordGamingLauncher.cs
+& "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /target:winexe /r:System.Management.dll /r:System.Web.Extensions.dll /win32icon:discord_purple_black.ico /out:Discord_Gaming_Launcher.exe DiscordGamingLauncher.cs
 ```
 
 ---

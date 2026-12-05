@@ -95,6 +95,20 @@
 ---
 
 ## 6) سجل القرارات والتحديثات الجارية (Update Log & Bug Fixes)
+* **[6 ديسمبر 2026 — الإصدار v1.1]:**
+  * **إصلاح جذري نهائي لمشكلة `Update failed` ودعم Discord Stable + PTB + Dual Launch:**
+    - إضافة ضبط تلقائي ذكي لمعاملات `ciadpi` (`--split 2` مع بدائل مجربة مثل `--tlsrec 1+s --split 2` و `--disoob 1`) وحفظ الإعداد الناجح في `engine_profile.txt`.
+    - تفضيل تشغيل المشغل الرسمي الأحدث (`Discord.exe` / `DiscordPTB.exe` - `updater_bootstrap.exe`) لقراءة `install-state\app.toml`، مع التنظيف التلقائي لأي نسخة عالقة بدون بروكسي.
+    - استبدال المؤقت الثابت بمراقبة فورية لسجلات ديسكورد (`Discord_updater_rCURRENT.log` و `renderer_js.log`) لضمان عدم إطفاء البروكسي قبل اكتمال التحديث، وعدم عرض رسالة نجاح مزيفة عند حدوث خطأ.
+    - دمج قائمة الاستثناءات الموسعة وحارس الإقلاع (`DiscordSafeBootCleaner`) وكشف Riot Client التلقائي، وإضافة زر **"إصلاح العالق وإعادة الضبط"**.
+    - تحديث `http_bridge.cs` (توحيد تمرير ديسكورد و `pythonanywhere.com` مع `DirectConnect` لبقية الطلبات والشهادات و `Shutdown(Send)`).
+    - إعادة بناء جميع المجلدات (`1_Discord_GUI` مع إضافة `DiscordSafeGUI.cs`، و `3_Discord_CMD/turkey_dnsredir.ps1`، و `4_Discord_Gaming_Launcher`)، والتحقق العملي الكامل من جميع الأزرار والوضعيات، ثم إصدار `v1.1` على GitHub.
+* **[27 أكتوبر 2026]:**
+  * **حل مشكلة تكرار تعليق تحديث الديسكورد (Update Failed Loop):**
+    - تحديث إعدادات ByeDPI إلى `--split 2` لضمان مصافحة TLS 1.2 و TLS 1.3 مع سيرفرات Cloudflare الخاصة بديسكورد.
+    - تحديث `http_bridge.cs` للسماح بالاتصال المباشر (DirectConnect) لطلبات التحقق من الشهادات (CRL / OCSP) مثل `c.pki.goog` بدلاً من قطعها، ودعم `pythonanywhere.com`.
+    - جعل مؤقت البروكسي في `DiscordGamingLauncher.cs` ذكياً يراقب انتهاء عملية التحديث (`Update.exe`) قبل إرجاع البروكسي للوضع المباشر.
+    - إعادة بناء الملفات التنفيذية `http_bridge.exe` و `Discord_Gaming_Launcher.exe` وتجربتها عملياً بنجاح تام وتوثيق الواقعة في `LESSONS.md`.
 * **[16 أكتوبر 2026]:**
   * **رفع المشروع على GitHub:** إنشاء المستودع `Best-DPI-for-Discord-Turkey` على حساب `mohmnleo-dotcom` وتهيئة الفرع `main`.
   * **توثيق كامل للريبو:** كتابة `README.md` احترافي باللغتين العربية والإنجليزية مدعوم بالصور والتفاصيل التقنية وجدول المقارنات.
